@@ -1,9 +1,10 @@
-extern "C" { fn run_viewer(icon: *const u8, length: usize, dark: *const u8, dark_length: usize); }
+extern "C" { fn run_viewer(icon: *const u8, length: usize, dark: *const u8, dark_length: usize, glow: *const u8, glow_length: usize); }
 fn main() {
     // Craft Anything can launch this executable without the macOS bundle.
     let icon = include_bytes!("../Icons/OwO.icns");
     let dark = include_bytes!("../Icons/OwO-dark.png");
-    unsafe { run_viewer(icon.as_ptr(), icon.len(), dark.as_ptr(), dark.len()) }
+    let glow = include_bytes!("../Icons/WelcomeGlow.png");
+    unsafe { run_viewer(icon.as_ptr(), icon.len(), dark.as_ptr(), dark.len(), glow.as_ptr(), glow.len()) }
 }
 #[no_mangle]
 pub extern "C" fn browse(i:i64,n:i64,step:i64,wrap:bool)->i64{

@@ -6,16 +6,37 @@ import ImageIO
 
 @_silgen_name("browse") func browseIndex(_ i:Int,_ count:Int,_ delta:Int,_ wrap:Bool)->Int
 @_silgen_name("zoom") func stepZoom(_ z:Double,_ up:Bool,_ fine:Bool)->Double
-@_cdecl("run_viewer") public func runViewer(_ icon:UnsafePointer<UInt8>, _ length:Int, _ dark:UnsafePointer<UInt8>, _ darkLength:Int){
+@_cdecl("run_viewer") public func runViewer(_ icon:UnsafePointer<UInt8>, _ length:Int, _ dark:UnsafePointer<UInt8>, _ darkLength:Int, _ glow:UnsafePointer<UInt8>, _ glowLength:Int){
  let app = NSApplication.shared
+ Viewer.glow = NSImage(data:Data(bytes:glow,count:glowLength))
  let controller = Viewer()
  app.delegate = controller
  app.setActivationPolicy(controller.shot == nil ? .regular : .accessory)
- controller.appIcon = NSImage(data:Data(bytes:icon,count:length))
- controller.darkIcon = NSImage(data:Data(bytes:dark,count:darkLength))
+ controller.appIcon = dockIcon(Data(bytes:icon,count:length))
+ controller.darkIcon = dockIcon(Data(bytes:dark,count:darkLength))
  controller.updateIcon()
  controller.menu()
  withExtendedLifetime(controller){ app.run() }
+}
+// Icon Composer exports edge-to-edge artwork. Runtime overrides need
+// the same transparent margins as the system's 824/1024 icon face.
+private func dockIcon(_ data:Data)->NSImage? {
+ guard let source = CGImageSourceCreateWithData(data as CFData,nil),
+       let index = (0..<CGImageSourceGetCount(source)).max(by:{ a,b in
+        func width(_ i:Int)->Int {
+         let props = CGImageSourceCopyPropertiesAtIndex(source,i,nil) as? [String:Any]
+         return props?["PixelWidth"] as? Int ?? 0
+        }
+        return width(a)<width(b)
+       }),
+       let face = CGImageSourceCreateImageAtIndex(source,index,nil),
+       let ctx = CGContext(data:nil,width:1024,height:1024,bitsPerComponent:8,bytesPerRow:0,
+        space:CGColorSpace(name:CGColorSpace.displayP3)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
+ else{return nil}
+ ctx.interpolationQuality = .high
+ ctx.draw(face,in:CGRect(x:100,y:100,width:824,height:824))
+ guard let result = ctx.makeImage() else{return nil}
+ return NSImage(cgImage:result,size:NSSize(width:512,height:512))
 }
 func menuIcon(_ name:String)->NSImage? {
  let file = "Icon "+name+".tiff"
@@ -26,31 +47,165 @@ func menuIcon(_ name:String)->NSImage? {
  if name=="Loading Spinner" {icon?.isTemplate = true}
  return icon
 }
-class GhostButton:NSButton {
- private var hovering = false
- override func updateTrackingAreas(){
-  super.updateTrackingAreas()
-  trackingAreas.forEach{removeTrackingArea($0)}
-  addTrackingArea(NSTrackingArea(rect:bounds,options:[.mouseEnteredAndExited,.activeInKeyWindow,.inVisibleRect],owner:self))
+private func welcomeColors(dark:Bool)->[Color] {
+ let stops = dark ? [0x3C393A,0x302E30,0x252427] : [0xFEFDFC,0xF6F5F4,0xECEBEC]
+ return stops.map { rgb in
+  Color(.sRGB,red:Double(rgb >> 16)/255,green:Double((rgb >> 8) & 255)/255,blue:Double(rgb & 255)/255)
  }
- override func mouseEntered(with event:NSEvent){hovering = true;needsDisplay = true}
- override func mouseExited(with event:NSEvent){hovering = false;needsDisplay = true}
- override func draw(_ rect:NSRect){
-  let path = NSBezierPath(roundedRect:bounds.insetBy(dx:1,dy:1),xRadius:11,yRadius:11)
-  if hovering || isHighlighted {
-   NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.13:0.055).setFill();path.fill()
+}
+private func welcomeRGB(_ hex:Int)->Color {
+ Color(.sRGB,red:Double(hex >> 16)/255,green:Double((hex >> 8) & 255)/255,blue:Double(hex & 255)/255)
+}
+private final class WelcomeHover:ObservableObject {
+ @Published var active:String?
+ func set(_ key:String,_ inside:Bool){
+  if inside {active = key} else if active == key {active = nil}
+ }
+}
+private struct RecentPreview:NSViewRepresentable {
+ let url:URL
+ private static let queue:OperationQueue = {
+  let queue = OperationQueue()
+  queue.maxConcurrentOperationCount = 2
+  queue.qualityOfService = .userInitiated
+  return queue
+ }()
+ func makeNSView(context:Context)->NSImageView {
+  let view = NSImageView()
+  view.imageScaling = .scaleProportionallyUpOrDown
+  view.image = NSWorkspace.shared.icon(forFile:url.path)
+  guard !url.hasDirectoryPath else{return view}
+  Self.queue.addOperation { [weak view,url] in
+   let options:[CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:128,kCGImageSourceCreateThumbnailWithTransform:true]
+   guard let src = CGImageSourceCreateWithURL(url as CFURL,nil),
+         let thumb = CGImageSourceCreateThumbnailAtIndex(src,0,options as CFDictionary) else{return}
+   let scale = min(CGFloat(thumb.width)/25,CGFloat(thumb.height)/18)
+   let box = CGRect(x:(CGFloat(thumb.width)-25*scale)/2,y:(CGFloat(thumb.height)-18*scale)/2,width:25*scale,height:18*scale)
+   guard let crop = thumb.cropping(to:box) else{return}
+   DispatchQueue.main.async { [weak view] in
+    view?.wantsLayer = true
+    view?.layer?.cornerRadius = 4
+    view?.layer?.masksToBounds = true
+    view?.image = NSImage(cgImage:crop,size:NSSize(width:25,height:18))
+   }
   }
-  let ink = hovering ? NSColor.controlAccentColor:NSColor.labelColor
-  ink.withAlphaComponent(hovering ? 1:0.78).setStroke();path.lineWidth = 1.6;path.stroke()
-  let font = NSFont.systemFont(ofSize:18,weight:.medium)
-  let attrs:[NSAttributedString.Key:Any] = [.font:font,.foregroundColor:ink]
-  let size = title.size(withAttributes:attrs)
-  let x = (bounds.width-size.width-38)/2
-  if let symbol = NSImage(systemSymbolName:"folder",accessibilityDescription:nil)?.withSymbolConfiguration(.init(pointSize:21,weight:.medium)){
-   let icon = symbol.withSymbolConfiguration(.init(paletteColors:[ink])) ?? symbol
-   icon.draw(in:NSMakeRect(x,bounds.midY-12,26,24),from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
+  return view
+ }
+ func updateNSView(_ view:NSImageView,context:Context){}
+}
+private struct WelcomePage:View {
+ @ObservedObject var hover = WelcomeHover()
+ var clear:()->Void = {}
+ @Environment(\.colorScheme) var scheme
+ var light:NSImage?, dark:NSImage?
+ var version = ""
+ var recent:[URL] = []
+ var open:(URL?)->Void = {_ in}
+ private var night:Bool {scheme == .dark}
+ private var previewHover:Bool {
+  CommandLine.arguments.contains("--screenshot") && CommandLine.arguments.contains("--preview-hover")
+ }
+ private var clearing:Bool {hover.active=="clear" || previewHover}
+ private func rowActive(_ url:URL)->Bool {
+  hover.active == url.path || (previewHover && recent.dropFirst(night ? 2:0).first == url)
+ }
+ private var muted:Color {night ? Color(white:0.76):Color(white:0.38)}
+ var body:some View{
+  GeometryReader { geo in
+   let narrow = geo.size.width<420
+   let margin:CGFloat = narrow ? 15:26
+   ZStack(alignment:.top){
+    HStack(spacing:0){
+     IconPair(light:light,dark:dark).frame(width:56,height:56).padding(.leading,-5)
+     Text("OwO").font(.system(size:21,weight:.bold)).padding(.leading,7)
+     Text(version).font(.system(size:11,weight:.medium))
+      .foregroundStyle(night ? Color(red:0.78,green:0.82,blue:0.89):Color(red:0.32,green:0.39,blue:0.49))
+      .frame(minWidth:34,minHeight:19)
+      .background(Color.blue.opacity(night ? 0.10:0.075),in:RoundedRectangle(cornerRadius:6))
+      .padding(.leading,10)
+     Spacer(minLength:4)
+     if !recent.isEmpty {openButton(narrow)}
+    }.padding(.horizontal,margin).padding(.top,7)
+    if recent.isEmpty {
+     VStack(spacing:18){
+      openButton(false)
+       .background {
+        if let glow = Viewer.glow {
+         Image(nsImage:glow).resizable().frame(width:456,height:260).offset(y:-11).allowsHitTesting(false)
+        }
+       }
+      hint
+     }.position(x:geo.size.width/2,y:geo.size.height*0.52)
+    } else {
+     VStack(spacing:0){
+      hint.frame(maxWidth:.infinity,alignment:.trailing).padding(.horizontal,margin).padding(.top,68)
+      Spacer().frame(height:geo.size.height<300 ? 9:26)
+      HStack{
+       Text("最近打开").font(.system(size:14,weight:.bold))
+       Spacer()
+       Button(action:clear){
+        Text("清除最近文件").font(.system(size:12))
+         .foregroundStyle(clearing ? welcomeRGB(night ? 0xFF9B96:0xBC302A):muted)
+         .frame(width:90,height:32)
+         .background(LinearGradient(colors:night ? [welcomeRGB(0x513C3D),welcomeRGB(0x503B3C)]:[welcomeRGB(0xF7E7E6),welcomeRGB(0xF6E6E5)],startPoint:.top,endPoint:.bottom).opacity(clearing ? 1:0).clipShape(RoundedRectangle(cornerRadius:8,style:.circular)))
+         .contentShape(Rectangle())
+       }.buttonStyle(.plain).onHover{hover.set("clear",$0)}
+        .help("仅清除打开记录，保留原文件")
+      }.padding(.leading,margin).padding(.trailing,margin-9).padding(.bottom,5)
+      ScrollView {
+       LazyVStack(spacing:4){
+        ForEach(recent,id:\.path){ url in
+         Button {open(url)} label:{
+          HStack(spacing:9){
+           Group {
+            if url.hasDirectoryPath {
+             Image(nsImage:NSWorkspace.shared.icon(forFile:url.path)).resizable().scaledToFit().frame(width:23,height:23)
+            } else {RecentPreview(url:url)}
+           }.frame(width:25,height:20)
+           Text(verbatim:url.lastPathComponent).font(.system(size:13)).lineLimit(1).truncationMode(.middle)
+           Spacer(minLength:0)
+          }.foregroundStyle(night ? Color(red:0.62,green:0.67,blue:0.74):Color(red:0.39,green:0.45,blue:0.54))
+           .padding(.horizontal,10).frame(height:40)
+           .background((night ? Color.white:Color.black).opacity(rowActive(url) ? (night ? 0.09:0.053):0),in:RoundedRectangle(cornerRadius:8,style:.circular))
+           .contentShape(Rectangle())
+         }.buttonStyle(.plain).help(url.path)
+          .onHover{hover.set(url.path,$0)}
+          .animation(.easeOut(duration:0.1),value:hover.active == url.path)
+        }
+       }
+      }.padding(.horizontal,margin-10).padding(.bottom,18)
+     }
+    }
+   }.frame(width:geo.size.width,height:geo.size.height).clipped()
   }
-  title.draw(at:NSPoint(x:x+38,y:bounds.midY-size.height/2),withAttributes:attrs)
+  .padding(.top,32)
+  .background(LinearGradient(colors:welcomeColors(dark:night),startPoint:.top,endPoint:.bottom))
+ }
+ private func openButton(_ narrow:Bool)->some View{
+  let over = hover.active=="open" || previewHover
+  let top = night ? (over ? 0x777477:0x706D70):0xFFFFFF
+  let bottom = night ? (over ? 0x68666A:0x615F63):(over ? 0xFDFCFE:0xF8F7F7)
+  let edge = night ? (over ? 0x908E90:0x868486):(over ? 0xDBDADC:0xE1E0E2)
+  return Button {open(nil)} label:{
+   Text("打开...").font(.system(size:15,weight:.semibold)).frame(width:narrow ? 100:124,height:42)
+    .foregroundStyle(night ? Color.white:welcomeRGB(0x2E2C30))
+    .background {
+     Capsule(style:.circular).fill(Color.black.opacity(night ? 0.20:0.10)).blur(radius:2).offset(y:2)
+     Capsule(style:.circular).fill(LinearGradient(colors:[welcomeRGB(top),welcomeRGB(bottom)],startPoint:.top,endPoint:.bottom))
+    }
+    .overlay(Capsule(style:.circular).strokeBorder(welcomeRGB(edge),lineWidth:0.75))
+    .contentShape(Capsule())
+  }.buttonStyle(.plain).help("打开图片或文件夹（⌘O）")
+   .onHover{hover.set("open",$0)}
+   .animation(.easeOut(duration:0.12),value:over)
+ }
+ private var hint:some View{Text("拖入图片或文件夹，或按 ⌘O").font(.system(size:12)).foregroundStyle(muted)}
+ private struct IconPair:View {
+  var light:NSImage?,dark:NSImage?
+  @Environment(\.colorScheme) var scheme
+  var body:some View {
+   if let image = scheme == .dark ? dark:light {Image(nsImage:image).resizable().interpolation(.high)}
+  }
  }
 }
 enum BrowseOrder:Int,CaseIterable {
@@ -92,7 +247,57 @@ extension NSMenuItem {
   if #available(macOS 27.0, *) {preferredImageVisibility = .visible}
  }
 }
+private typealias InfoRows = [(String,String)]
+private struct PhotoInspector:View {
+ var file:InfoRows = []
+ var pixels:InfoRows = []
+ var raw:[(String,InfoRows)] = []
+ var identity = ""
+ var exif = CommandLine.arguments.contains("--screenshot") && CommandLine.arguments.contains("--show-exif")
+ var choose:(Bool)->Void = {_ in}
+ private func tab(_ name:String,_ symbol:String,_ value:Bool)->some View {
+  Button {choose(value)} label:{
+   Label(name,systemImage:symbol).font(.system(size:12,weight:.medium))
+    .foregroundStyle(exif == value ? Color.white : Color.primary)
+    .frame(maxWidth:.infinity,minHeight:29)
+    .background(exif == value ? Color.blue : Color.clear,in:Capsule())
+    .contentShape(Capsule())
+  }.buttonStyle(.plain).accessibilityAddTraits(exif == value ? .isSelected : [])
+ }
+ private func card(_ rows:InfoRows)->some View {
+  VStack(spacing:0){
+   ForEach(rows.indices,id:\.self){ i in
+    if i>0 {Divider().opacity(0.6)}
+    HStack(alignment:.firstTextBaseline,spacing:10){
+     Text(verbatim:rows[i].0).fontWeight(.medium).frame(width:exif ? 118:96,alignment:.leading)
+     Spacer(minLength:0)
+     Text(verbatim:rows[i].1).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+      .textSelection(.enabled).layoutPriority(1)
+    }.fixedSize(horizontal:false,vertical:true).padding(.vertical,10)
+   }
+  }.padding(.horizontal,11).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:13))
+ }
+ var body:some View{
+  VStack(spacing:0){
+   HStack(spacing:0){tab("图片信息","doc",false);tab("EXIF信息","info",true)}
+    .background(Color.primary.opacity(0.09),in:Capsule()).padding(10)
+   ScrollView{
+    VStack(alignment:.leading,spacing:10){
+     if exif {
+      if raw.isEmpty {Text("未读取到 EXIF 信息").foregroundStyle(.secondary).frame(maxWidth:.infinity).padding(.top,24)}
+      ForEach(raw.indices,id:\.self){i in
+       Text(raw[i].0).font(.system(size:12,weight:.semibold)).foregroundStyle(.secondary).padding(.leading,9)
+       card(raw[i].1)
+      }
+     } else {card(file);card(pixels)}
+    }.padding(.horizontal,8).padding(.vertical,6)
+   }.id(identity + (exif ? "/exif":""))
+  }.font(.system(size:12)).background(Color(nsColor:.windowBackgroundColor))
+ }
+}
+
 class Viewer:NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+ static var glow:NSImage?
  var appIcon:NSImage?, darkIcon:NSImage?
  func updateIcon(){
   let dark = NSApp.effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua
@@ -101,11 +306,11 @@ class Viewer:NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
  let shot:String? = CommandLine.arguments.firstIndex(of:"--screenshot").flatMap{CommandLine.arguments.dropFirst($0+1).first}
 
  let window = NSWindow(contentRect:NSMakeRect(0,0,856,576),styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
- let openButton = GhostButton()
+ private let welcome = NSHostingView(rootView:WelcomePage())
  let root = Surface(), canvas = Picture(), status = NSStackView(), divider = NSBox()
- let panel = NSScrollView(), details = NSTextView()
+ private let panel = NSHostingView(rootView:PhotoInspector())
  let fm = FileManager.default, defaults = CommandLine.arguments.contains("--check-initial") && CommandLine.arguments.contains("--screenshot") ? UserDefaults(suiteName:UUID().uuidString)! : CommandLine.arguments.contains("--verify-sorts") && CommandLine.arguments.contains("--screenshot") ? UserDefaults(suiteName:"local.owo.sort-tests")! : UserDefaults.standard, context = CIContext()
- var image:CGImage?, original:CGImage?, source:CGImageSource?, meta = "", urls:[URL] = [], index = 0, history:[Int] = []
+ var image:CGImage?, original:CGImage?, source:CGImageSource?, properties:[String:Any] = [:], urls:[URL] = [], index = 0, history:[Int] = []
  var current:URL? { urls.indices.contains(index) ? urls[index] : nil }
  var types = ["jpg","jpeg","png","heic","heif","webp","gif","tif","tiff","bmp"]
  var frames = 1, frame = 0, animating = false, nextFrame = 0.0
@@ -139,7 +344,7 @@ class Viewer:NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
  private static weak var active:Viewer?
  private var timers:[Timer] = []
  private static var home:NSWindow?
- private static var version:String {Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.0"}
+ private static var version:String {Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "2.0"}
  private func activateMenus(){
   Self.active = self
   for item in options.values where item.action == #selector(command(_:)) {item.target = self}
@@ -229,6 +434,7 @@ class Viewer:NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
   window.isReleasedWhenClosed = false
   window.contentView = root
   window.minSize = NSMakeSize(320,268)
+  window.setContentSize(NSSize(width:580,height:422))
   window.center()
   if let screen = window.screen {resizeAnchor = CGPoint(x:screen.visibleFrame.midX,y:screen.visibleFrame.midY)}
   lastFrame = window.frame
@@ -236,27 +442,16 @@ class Viewer:NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
   canvas.owner = self
   canvas.clipsToBounds = true
   canvas.allowedTouchTypes = [.indirect]
-  openButton.title = "打开文件"
-  openButton.isBordered = false
-  openButton.font = .systemFont(ofSize:16,weight:.medium)
-  openButton.image = NSImage(systemSymbolName:"folder",accessibilityDescription:nil)?.withSymbolConfiguration(.init(pointSize:18,weight:.regular))
-  openButton.imagePosition = .imageLeading
-  openButton.toolTip = "打开图片或文件夹（⌘O）"
-  openButton.target = self;openButton.identifier = .init("open")
-  openButton.action = #selector(clicked(_:))
-  canvas.addSubview(openButton)
+  welcome.sizingOptions = []
+  welcome.safeAreaRegions = []
+  canvas.addSubview(welcome)
   canvas.registerForDraggedTypes([.fileURL])
   for v in [canvas,status,divider,panel] as [NSView] {root.addSubview(v)}
   status.orientation = .horizontal
   status.spacing = 6
   status.alignment = .centerY
   divider.boxType = .separator
-  panel.hasVerticalScroller = true
-  details.isEditable = false
-  details.textContainerInset = NSMakeSize(10,8)
-  details.autoresizingMask = [.width]
-  details.textContainer?.widthTracksTextView = true
-  panel.documentView = details
+  panel.sizingOptions = []
   if !first {
    buildPopup()
    if let old = Self.active?.window.frame {
@@ -310,6 +505,11 @@ class Viewer:NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     }
     if count >= 120 && !loading {
      timer.invalidate()
+     if CommandLine.arguments.contains("--check-dock"),let icon = NSApp.applicationIconImage,
+        let cg = icon.cgImage(forProposedRect:nil,context:nil,hints:nil),
+        let png = NSBitmapImageRep(cgImage:cg).representation(using:.png,properties:[:]){
+      try? png.write(to:URL(fileURLWithPath:path+".dock.png"))
+     }
      let view = root.superview ?? root
      if let rep = view.bitmapImageRepForCachingDisplay(in:view.bounds){
       view.cacheDisplay(in:view.bounds,to:rep)
@@ -450,16 +650,38 @@ class Viewer:NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
   precondition(appMenus[0].items.map{$0.title}==appMenus[1].items.map{$0.title})
   print("Applications",appMenus[0].numberOfItems)
  }
+ private func refreshWelcome(){
+  let paths = defaults.stringArray(forKey:"recentPaths") ?? []
+  let files = paths.filter{fm.fileExists(atPath:$0)}.map{URL(fileURLWithPath:$0)}
+  welcome.rootView = WelcomePage(clear:{ [weak self] in
+   guard let self else{return}
+   self.defaults.removeObject(forKey:"recentPaths")
+   for viewer in Self.viewers where viewer.image == nil && !viewer.loading {viewer.refreshWelcome()}
+  },light:appIcon,dark:darkIcon,version:Self.version,recent:files){ [weak self] url in
+   guard let self else{return}
+   if let url {self.open(url)} else {self.act("open")}
+  }
+ }
+ private func remember(_ url:URL){
+  guard shot == nil else{return}
+  let path = url.standardizedFileURL.path
+  var paths = defaults.stringArray(forKey:"recentPaths") ?? []
+  paths.removeAll{$0==path}
+  paths.insert(path,at:0)
+  defaults.set(Array(paths.prefix(30)),forKey:"recentPaths")
+  for viewer in Self.viewers where viewer.image == nil && !viewer.loading {viewer.refreshWelcome()}
+ }
  func clearImage(){
-  urls = []; index = 0; source = nil; frames = 1; animating = false; meta = ""; folder = nil
+  refreshWelcome()
+  urls = []; index = 0; source = nil; frames = 1; animating = false; properties = [:]; folder = nil
   image = nil;side = -1;running = false;history = []
   reset()
  }
  func layout(){
   let w = root.bounds.width,h = root.bounds.height,b = height,s:Double = side<0 ? 0 : 300
   canvas.frame = CGRect(x:0,y:b,width:max(1,w-s),height:h-b)
-  openButton.isHidden = image != nil || loading
-  openButton.frame = NSMakeRect(canvas.bounds.midX-108,canvas.bounds.midY-32,216,64)
+  welcome.isHidden = image != nil || loading
+  welcome.frame = canvas.bounds
   panel.isHidden = side<0
   panel.frame = CGRect(x:w-299,y:b,width:299,height:max(1,h-b))
   status.isHidden = b==0; divider.isHidden = b==0
@@ -506,18 +728,38 @@ class Viewer:NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
  }
  func info(){
   guard side>=0,let im = image else{return}
-  if side==0 {
-   panel.documentView = details
-   details.frame.size.width = panel.contentSize.width
-   let a = NSMutableAttributedString()
-   func line(_ s:String,_ bold:Bool=false){
-    a.append(NSAttributedString(string:s+"\n",attributes:[.font:bold ? NSFont.boldSystemFont(ofSize:12):NSFont.systemFont(ofSize:12),.foregroundColor:bold ? NSColor.labelColor:NSColor.secondaryLabelColor]))
-   }
-   line("文件信息",true); line(title);line(current?.deletingLastPathComponent().path ?? "内置示例")
-   line("\n图像",true);line("尺寸    \(im.width) × \(im.height) 像素\n位深    \(im.bitsPerComponent) 位\n帧数    \(frames)")
-   line(meta)
-   details.textStorage?.setAttributedString(a)
+  let attrs = current.flatMap{try? fm.attributesOfItem(atPath:$0.path)} ?? [:]
+  let date = DateFormatter()
+  date.locale = Locale(identifier:"zh_CN")
+  date.dateFormat = "yyyy年M月d日 HH:mm"
+  func stamp(_ key:FileAttributeKey)->String {
+   (attrs[key] as? Date).map{date.string(from:$0)} ?? "—"
   }
+  let size = (attrs[.size] as? NSNumber).map{ n -> String in
+   let bytes = n.int64Value
+   if bytes<1000 {return "\(bytes) 字节"}
+   let short = ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file)
+   return short+" ("+bytes.formatted(.number.locale(Locale(identifier:"zh_CN")))+" 字节)"
+  } ?? "—"
+  let ext = source.flatMap{CGImageSourceGetType($0)}.flatMap{UTType($0 as String)?.preferredFilenameExtension} ?? current?.pathExtension ?? ""
+  let format = ["jpg":"JPEG","tif":"TIFF"][ext] ?? ext.uppercased()
+  let file:InfoRows = [("文件名称",title),("文稿类型",format+" 图像"),("文件大小",size),("创建日期",stamp(.creationDate)),("修改日期",stamp(.modificationDate))]
+  let dpi = ["DPIWidth","DPIHeight"].compactMap{properties[$0] as? NSNumber}.map{$0.doubleValue.formatted(.number.precision(.fractionLength(0...2)))}
+  let resolution = dpi.isEmpty ? "—" : (dpi.first == dpi.last ? dpi[0] : dpi.joined(separator:" × "))+" 像素/英寸"
+  var pixels:InfoRows = [("图像大小","\(im.width) × \(im.height) 像素"),("图像 DPI",resolution),("颜色模式",properties["ColorModel"] as? String ?? "—"),("色彩同步描述文件",properties["ProfileName"] as? String ?? "—")]
+  if frames>1 {pixels.append(("帧数",String(frames)))}
+  var groups:[(String,InfoRows)] = []
+  for (key,label) in [("{Exif}","EXIF"),("{ExifAux}","EXIF 辅助信息"),("{TIFF}","TIFF"),("{GPS}","GPS")] {
+   guard let data = properties[key] as? [String:Any],!data.isEmpty else{continue}
+   let rows:InfoRows = data.keys.sorted().map{ name in
+    let value = data[name]!
+    if let bytes = value as? Data {return (name,"二进制数据（\(bytes.count) 字节）")}
+    if let list = value as? [Any] {return (name,list.map{String(describing:$0)}.joined(separator:", "))}
+    return (name,String(describing:value))
+   }
+   groups.append((label,rows))
+  }
+  panel.rootView = PhotoInspector(file:file,pixels:pixels,raw:groups,identity:current?.path ?? title,exif:panel.rootView.exif,choose:{[weak self] value in self?.panel.rootView.exif = value})
  }
  func alert(_ message:String){
   if shot != nil {return}
@@ -525,7 +767,7 @@ class Viewer:NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
  }
  func open(_ url:URL){
   let recursive = self.recursive,types = self.types,order = self.order,fm = self.fm
-  request {
+  request(recent:url) {
   let dir = (try? url.resourceValues(forKeys:[.isDirectoryKey]).isDirectory)==true
   let base = dir ? url:url.deletingLastPathComponent()
   let keys:[URLResourceKey] = [.isRegularFileKey,.fileSizeKey,.contentModificationDateKey]
@@ -543,10 +785,10 @@ class Viewer:NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
   }
  }
  typealias Target = ([URL],Int,URL?)
- func request(_ target:@escaping ()->Target?){
+ func request(recent:URL? = nil,_ target:@escaping ()->Target?){
   generation += 1
   let id = generation
-  loading = true; requested = nil;openButton.isHidden = true;sync()
+  loading = true; requested = nil;welcome.isHidden = true;sync()
   canvas.needsDisplay = true
   let verify = shot != nil && CommandLine.arguments.contains("--verify-viewer")
   let work = { [self] in
@@ -566,6 +808,7 @@ class Viewer:NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     if let base {folder = base;history = [];running = false}
     urls = list;index = i
     install(file,src,pic);reset()
+    if let recent {remember(recent)}
    }
    if verify {finish()}else{DispatchQueue.main.async(execute:finish)}
   }
@@ -580,13 +823,7 @@ class Viewer:NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
   source = src; frames = CGImageSourceGetCount(src); frame = 0
   animating = frames>1 && ["gif","webp","png"].contains(f.pathExtension.lowercased())
   let props = CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [String:Any] ?? [:]
-  meta = ""
-  for key in props.keys.sorted(){
-   if let d = props[key] as? [String:Any]{
-    meta += "\n"+key.trimmingCharacters(in:CharacterSet(charactersIn:"{}"))+"\n"
-    for k in d.keys.sorted(){meta += k+"    "+String(describing:d[k]!).prefix(120)+"\n"}
-   } else {meta += "\n"+key+"    "+String(describing:props[key]!).prefix(120)}
-  }
+  properties = props
   image = oriented(pic,props["Orientation"] as? Int ?? 1)
   nextFrame = ProcessInfo.processInfo.systemUptime+delay()
  }
@@ -600,6 +837,16 @@ class Viewer:NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
   pinchLog = nil
   original = image; undo = []; redo = [];ticks = 0
   fit = defaults.bool(forKey:"fit");offset = .zero
+  if window.styleMask.contains(.fullSizeContentView) != (image == nil) {
+   let frame = window.frame
+   if image == nil {window.styleMask.insert(.fullSizeContentView)}
+   else {window.styleMask.remove(.fullSizeContentView)}
+   if !full {window.setFrame(frame,display:false)}
+  }
+  window.titleVisibility = image == nil ? .hidden:.visible
+  window.titlebarAppearsTransparent = image == nil
+  window.titlebarSeparatorStyle = image == nil ? .none:.automatic
+  window.contentView?.layoutSubtreeIfNeeded()
   window.representedURL = current;window.title = title
 
   resizeToImage()
@@ -817,7 +1064,7 @@ class Viewer:NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
   for n in [1,2,5,10,30,60]{add(interval,"\(n) 秒","time\(n)")}
   add(interval,"其他…","custom");s.addItem(.separator())
   add(s,"顺序","forward");add(s,"倒序","reverse");add(s,"随机顺序","shuffled")
-  let a = group("帧")
+  let a = group("盯帧")
   add(a,"播放或暂停","animate"," ",.option); add(a,"下一帧","frame+",dn,.option);add(a,"上一帧","frame-",up,.option)
   add(a,"第一帧","frame0","\u{f729}",.option);add(a,"最后一帧","frameEnd","\u{f72b}",.option)
   let v = group("显示")
@@ -915,7 +1162,7 @@ class Viewer:NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
   case "homepage":showHome()
   case "updates":checkUpdates()
   case "about":
-   var info:[NSApplication.AboutPanelOptionKey:Any] = [.applicationName:"OwO",.applicationVersion:Self.version]
+   var info:[NSApplication.AboutPanelOptionKey:Any] = [.applicationName:"OwO",.applicationVersion:Self.version,.version:""]
    if let icon = NSApp.applicationIconImage {info[.applicationIcon] = icon}
    NSApp.orderFrontStandardAboutPanel(options:info)
   case "prefs":
@@ -1116,11 +1363,6 @@ class Picture:NSView{
   guard let o = owner else{return}
   let dark = effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua
   (dark ? NSColor.black:NSColor.white).setFill();rect.fill()
-  if o.image == nil && !o.loading {
-   let hint = "拖入图片或文件夹，或按 ⌘O"
-   let attrs:[NSAttributedString.Key:Any] = [.font:NSFont.systemFont(ofSize:14),.foregroundColor:NSColor.secondaryLabelColor]
-   hint.draw(at:NSPoint(x:bounds.midX-hint.size(withAttributes:attrs).width/2,y:bounds.midY+48),withAttributes:attrs)
-  }
   if o.loading && o.effect != 0 {drawEffect(o.effect,bounds);return}
   guard o.image != nil else{return}
   let r = dest

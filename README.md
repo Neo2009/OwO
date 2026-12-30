@@ -5,7 +5,7 @@
   </picture>
   <h1>OwO</h1>
 
-  [![版本](https://img.shields.io/badge/版本-v1.0.0-38775e?style=flat-square)](CHANGELOG.md)
+  [![版本](https://img.shields.io/badge/版本-v2.0.0-38775e?style=flat-square)](CHANGELOG.md)
   ![系统](https://img.shields.io/badge/macOS-14%2B-315375?style=flat-square&logo=apple)
   ![架构](https://img.shields.io/badge/芯片-Apple%20Silicon-8561ad?style=flat-square)
   [![灵感](https://img.shields.io/badge/灵感来自-Xee³-e5a34c?style=flat-square)](https://theunarchiver.com/xee)
@@ -79,8 +79,8 @@
 
 ### 下载应用
 
-1. [下载 OwO v1.0.0（Apple Silicon）](https://github.com/Neo2009/OwO/releases/download/v1.0.0/OwO-v1.0.0-macOS-arm64.zip)，解压后将 `OwO.app` 拖进「应用程序」文件夹，打开 OwO。
-2. 按 <kbd>⌘ O</kbd>，挑一个有好几张照片的文件夹，**只选中间那一张**，点「打开」。
+1. [下载 OwO v2.0.0（Apple Silicon）](https://github.com/Neo2009/OwO/releases/download/v2.0.0/OwO-v2.0.0-macOS-arm64.zip)，解压后将 `OwO.app` 拖进「应用程序」文件夹，打开 OwO。
+2. 把图片或文件夹拖进欢迎页，也可以按 <kbd>⌘ O</kbd> 选择文件。下次打开 OwO，点「最近打开」里的条目就能再打开它。
 3. 按 <kbd>←</kbd> 和 <kbd>→</kbd> 试试。想从头看到尾，按 <kbd>Home</kbd>，再按 <kbd>⌃ 空格</kbd> 播放幻灯片。
 
 ### 手里只有源码
@@ -100,8 +100,10 @@ open target/OwO.app
 
 ## 开发路线图
 
-**[v1.0.0](CHANGELOG.md) · 已完成**
+**[v2.0.0](CHANGELOG.md) · 已完成**
 
+- [x] 在欢迎页查看和清除最近打开的记录
+- [x] 按 <kbd>⌘ I</kbd> 分页查看图片信息和 EXIF 数据
 - [x] 从单张图片开始浏览，支持子文件夹、排序和循环翻图
 - [x] 精细缩放、动图逐帧查看、幻灯片播放
 - [x] 在看图窗口里打标签、重命名、复制和移动文件
@@ -124,7 +126,7 @@ open target/OwO.app
 
 Xee³ 能直接浏览压缩包里的图片，也能让人一边看图一边整理文件。我最想带到 OwO 里的，还是那个小得很容易被忽略的设计——**打开哪一张，就从哪一张开始翻。**
 
-这里的「上游」指的是设计灵感。OwO v1.0.0 浏览的是本地图片和文件夹，压缩包里的图片还得先解压。想直接翻压缩包，可以去试试 [Xee³](https://theunarchiver.com/xee)。
+这里的「上游」指的是设计灵感。OwO v2.0.0 浏览的是本地图片和文件夹，压缩包里的图片还得先解压。想直接翻压缩包，可以去试试 [Xee³](https://theunarchiver.com/xee)。
 
 ---
 

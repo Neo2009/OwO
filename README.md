@@ -1,5 +1,8 @@
 <div align="center">
-  <img src="app/Icons/OwO-dark.png" width="136" alt="OwO 应用图标">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/owo-dark.png">
+    <img src="docs/assets/owo-light.png" width="136" height="136" alt="OwO 熊猫图标">
+  </picture>
   <h1>OwO</h1>
 
   [![版本](https://img.shields.io/badge/版本-v1.0.0-38775e?style=flat-square)](CHANGELOG.md)

@@ -1,0 +1,11 @@
+# Local archives and design drafts
+/Local/
+
+# Build products
+target/
+*.app/
+*.log
+
+# macOS
+.DS_Store
+._*
